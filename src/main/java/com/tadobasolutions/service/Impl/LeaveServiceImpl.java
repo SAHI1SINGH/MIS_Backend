@@ -9,6 +9,7 @@ import com.tadobasolutions.entity.Employee;
 import com.tadobasolutions.entity.Intern;
 import com.tadobasolutions.entity.Leave;
 import com.tadobasolutions.entity.enums.LeaveStatus;
+import com.tadobasolutions.entity.enums.LeaveType;
 import com.tadobasolutions.exception.BadRequestException;
 import com.tadobasolutions.exception.ResourceNotFoundException;
 import com.tadobasolutions.repository.AdminRepository;
@@ -37,15 +38,15 @@ public class LeaveServiceImpl implements LeaveService {
 
     private final LeaveRepository            leaveRepository;
     private final EmployeeRepository         employeeRepository;
-    private final InternRepository           internRepository;   // NEW
+    private final InternRepository           internRepository;
     private final AdminRepository            adminRepository;
     private final FcmNotificationService     fcmService;
     private final LeaveReminderSchedulerImpl leaveReminderScheduler;
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd-MM-yyyy");
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
+    private static final int MIN_NOTICE_DAY =2;
 
-    // Applicant can be an Employee/Sub-Admin or an Intern
     private record Applicant(String id, String name) {}
 
     private Applicant resolveApplicant(String email) {
@@ -86,13 +87,23 @@ public class LeaveServiceImpl implements LeaveService {
     @Override
     public LeaveResponseDTO applyLeave(String email, LeaveRequestDTO dto) {
 
-        Applicant applicant = resolveApplicant(email);   // CHANGED
+        Applicant applicant = resolveApplicant(email);
 
         if (dto.getFromDate() == null || dto.getToDate() == null) {
             throw new BadRequestException("fromDate and toDate are required");
         }
         if (dto.getToDate().isBefore(dto.getFromDate())) {
             throw new BadRequestException("toDate cannot be before fromDate");
+        }
+
+        // ── Minimum notice check ──────────────────────────────────────────────
+        LocalDate earliest = LocalDate.now(IST).plusDays(MIN_NOTICE_DAY);
+        if(dto.getLeaveType() != LeaveType.SICK) {
+            if (dto.getFromDate().isBefore(earliest)) {
+                throw new BadRequestException(
+                        "Leave can only be applied from " + earliest.format(DATE_FMT)
+                                + " onwards (2 days advance notice required)");
+            }
         }
 
         int totalDays = (int) ChronoUnit.DAYS.between(dto.getFromDate(), dto.getToDate()) + 1;
@@ -160,9 +171,6 @@ public class LeaveServiceImpl implements LeaveService {
         Leave saved = leaveRepository.save(leave);
 
         notifyApplicantOfDecision(saved, dto.isApproved(), admin.getName());
-
-        // ── If approved and already active today, broadcast to the org now ─────
-        // (the daily scheduled job picks up every subsequent day automatically)
         if (dto.isApproved()) {
             LocalDate today = LocalDate.now(IST);
             if (!today.isBefore(saved.getFromDate()) && !today.isAfter(saved.getToDate())) {
